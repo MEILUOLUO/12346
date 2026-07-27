@@ -1,0 +1,15 @@
+# Environment
+.env
+
+# Python
+__pycache__/
+*.pyc
+
+# Database
+chroma_db/
+
+# IDE
+.idea/
+
+# Screenshots
+屏幕截图*.png

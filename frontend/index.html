@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>多智能体搜索平台</title>
+<style>
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f5f5f5; height: 100vh; display: flex; flex-direction: column; }
+#header { background: #1a1a2e; color: #fff; padding: 12px 20px; display: flex; justify-content: space-between; align-items: center; }
+#header h1 { font-size: 18px; }
+#new-session-btn { background: #e94560; color: #fff; border: none; padding: 6px 16px; border-radius: 6px; cursor: pointer; font-size: 14px; }
+#new-session-btn:hover { background: #d63851; }
+#main { display: flex; flex: 1; overflow: hidden; }
+#chat { flex: 1; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 16px; }
+.msg { max-width: 75%; padding: 12px 16px; border-radius: 12px; line-height: 1.6; word-break: break-word; }
+.msg.user { align-self: flex-end; background: #1a1a2e; color: #fff; }
+.msg.assistant { align-self: flex-start; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+.msg.assistant p { margin-bottom: 8px; }
+.msg.assistant p:last-child { margin-bottom: 0; }
+#panel { width: 260px; background: #fff; border-left: 1px solid #e0e0e0; padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+.agent-card { padding: 12px; border-radius: 8px; background: #f8f9fa; border: 1px solid #e0e0e0; }
+.agent-card .name { font-weight: 600; font-size: 14px; margin-bottom: 4px; display: flex; align-items: center; gap: 6px; }
+.agent-card .status { font-size: 12px; color: #888; }
+.agent-card .elapsed { font-size: 11px; color: #aaa; margin-top: 2px; }
+.status-icon { display: inline-block; width: 10px; height: 10px; border-radius: 50%; }
+.status-icon.pending { background: #ccc; }
+.status-icon.running { background: #ffc107; animation: pulse 1s infinite; }
+.status-icon.done { background: #28a745; }
+.status-icon.error { background: #dc3545; }
+@keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.4; } }
+#footer { background: #fff; border-top: 1px solid #e0e0e0; padding: 12px 20px; }
+#agent-toggles { display: flex; gap: 8px; margin-bottom: 10px; }
+.toggle { padding: 6px 14px; border-radius: 20px; border: 1px solid #ccc; background: #fff; cursor: pointer; font-size: 13px; transition: all 0.2s; }
+.toggle.active { background: #1a1a2e; color: #fff; border-color: #1a1a2e; }
+#input-row { display: flex; gap: 8px; }
+#query-input { flex: 1; padding: 10px 14px; border: 1px solid #ccc; border-radius: 8px; font-size: 14px; outline: none; }
+#query-input:focus { border-color: #1a1a2e; }
+#send-btn { background: #1a1a2e; color: #fff; border: none; padding: 10px 24px; border-radius: 8px; cursor: pointer; font-size: 14px; }
+#send-btn:disabled { background: #aaa; cursor: not-allowed; }
+#reconnect-banner { display: none; background: #fff3cd; color: #856404; padding: 8px; text-align: center; font-size: 13px; }
+</style>
+</head>
+<body>
+
+<div id="header">
+  <h1>&#x1F50D; 多智能体搜索平台</h1>
+  <button id="new-session-btn">&#x1F195; 新会话</button>
+</div>
+
+<div id="reconnect-banner">&#x26A0; 连接中断，重连中...</div>
+
+<div id="main">
+  <div id="chat"></div>
+  <div id="panel">
+    <div class="agent-card" id="card-web">
+      <div class="name"><span class="status-icon pending" id="icon-web"></span> &#x1F310; 网络搜索</div>
+      <div class="status" id="status-web">待命中</div>
+      <div class="elapsed" id="elapsed-web"></div>
+    </div>
+    <div class="agent-card" id="card-db">
+      <div class="name"><span class="status-icon pending" id="icon-db"></span> &#x1F5C4; 数据库查询</div>
+      <div class="status" id="status-db">待命中</div>
+      <div class="elapsed" id="elapsed-db"></div>
+    </div>
+    <div class="agent-card" id="card-kb">
+      <div class="name"><span class="status-icon pending" id="icon-kb"></span> &#x1F4DA; 知识库检索</div>
+      <div class="status" id="status-kb">待命中</div>
+      <div class="elapsed" id="elapsed-kb"></div>
+    </div>
+  </div>
+</div>
+
+<div id="footer">
+  <div id="agent-toggles">
+    <button class="toggle active" data-agent="web">&#x1F310; 网络搜索</button>
+    <button class="toggle active" data-agent="db">&#x1F5C4; 数据库查询</button>
+    <button class="toggle active" data-agent="kb">&#x1F4DA; 知识库检索</button>
+  </div>
+  <div id="input-row">
+    <input id="query-input" type="text" placeholder="输入问题..." />
+    <button id="send-btn">发送</button>
+  </div>
+</div>
+
+<script>
+const WS_URL = `ws://${location.host}/ws`;
+let ws = null;
+let sessionId = crypto.randomUUID().slice(0, 8);
+let reconnectTimer = null;
+let reconnectDelay = 1000;
+let fusionMsgEl = null;
+
+// --- DOM refs ---
+const chatEl = document.getElementById('chat');
+const queryInput = document.getElementById('query-input');
+const sendBtn = document.getElementById('send-btn');
+const newSessionBtn = document.getElementById('new-session-btn');
+const reconnectBanner = document.getElementById('reconnect-banner');
+const toggles = document.querySelectorAll('#agent-toggles .toggle');
+
+// --- WebSocket ---
+function connect() {
+  ws = new WebSocket(WS_URL);
+  ws.onopen = () => {
+    reconnectBanner.style.display = 'none';
+    reconnectDelay = 1000;
+    console.log('WS connected, session:', sessionId);
+  };
+  ws.onclose = () => {
+    reconnectBanner.style.display = 'block';
+    scheduleReconnect();
+  };
+  ws.onerror = () => { ws.close(); };
+  ws.onmessage = (event) => {
+    const msg = JSON.parse(event.data);
+    handleMessage(msg);
+  };
+}
+
+function scheduleReconnect() {
+  clearTimeout(reconnectTimer);
+  reconnectTimer = setTimeout(() => {
+    reconnectDelay = Math.min(reconnectDelay * 2, 16000);
+    console.log('Reconnecting in', reconnectDelay, 'ms');
+    connect();
+  }, reconnectDelay);
+}
+
+// --- Message handlers ---
+function handleMessage(msg) {
+  switch (msg.type) {
+    case 'status':
+      updateAgentStatus(msg.agent, msg.status);
+      break;
+    case 'agent_result':
+      updateAgentStatus(msg.agent, 'done');
+      updateAgentElapsed(msg.agent, msg.elapsed_ms);
+      break;
+    case 'fusion_delta':
+      appendFusion(msg.content);
+      break;
+    case 'done':
+      finishRound();
+      break;
+    case 'error':
+      appendError(msg.message);
+      break;
+  }
+}
+
+function updateAgentStatus(agent, status) {
+  const icon = document.getElementById(`icon-${agent}`);
+  const statusEl = document.getElementById(`status-${agent}`);
+  if (icon) { icon.className = 'status-icon ' + status; }
+  const labels = {pending:'待命中', running:'运行中...', done:'已完成', error:'出错'};
+  if (statusEl) { statusEl.textContent = labels[status] || status; }
+}
+
+function updateAgentElapsed(agent, ms) {
+  const el = document.getElementById(`elapsed-${agent}`);
+  if (el) { el.textContent = `${(ms/1000).toFixed(1)}s`; }
+}
+
+function appendFusion(content) {
+  if (!fusionMsgEl) {
+    fusionMsgEl = document.createElement('div');
+    fusionMsgEl.className = 'msg assistant';
+    chatEl.appendChild(fusionMsgEl);
+    chatEl.scrollTop = chatEl.scrollHeight;
+  }
+  // Simple markdown: bold, italic, links
+  let html = content
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/\*(.+?)\*/g, '<em>$1</em>')
+    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank">$1</a>')
+    .replace(/\n/g, '<br>');
+  fusionMsgEl.innerHTML += html;
+  chatEl.scrollTop = chatEl.scrollHeight;
+}
+
+function finishRound() {
+  fusionMsgEl = null;
+  sendBtn.disabled = false;
+  queryInput.disabled = false;
+  queryInput.focus();
+}
+
+function appendError(message) {
+  const el = document.createElement('div');
+  el.className = 'msg assistant';
+  el.style.background = '#fff3cd';
+  el.textContent = '⚠️ ' + message;
+  chatEl.appendChild(el);
+  chatEl.scrollTop = chatEl.scrollHeight;
+  finishRound();
+}
+
+// --- User actions ---
+function sendQuery() {
+  const query = queryInput.value.trim();
+  if (!query || !ws || ws.readyState !== WebSocket.OPEN) return;
+
+  const selectedAgents = [];
+  toggles.forEach(t => { if (t.classList.contains('active')) selectedAgents.push(t.dataset.agent); });
+  // 允许不选任何子智能体——LLM 直接从自身知识回答
+
+  // Add user message
+  const userEl = document.createElement('div');
+  userEl.className = 'msg user';
+  userEl.textContent = query;
+  chatEl.appendChild(userEl);
+  chatEl.scrollTop = chatEl.scrollHeight;
+
+  // Reset agent status
+  ['web','db','kb'].forEach(a => {
+    updateAgentStatus(a, 'pending');
+    updateAgentElapsed(a, '');
+  });
+
+  ws.send(JSON.stringify({ type: 'query', session_id: sessionId, query, agents: selectedAgents }));
+
+  queryInput.value = '';
+  sendBtn.disabled = true;
+  queryInput.disabled = true;
+}
+
+sendBtn.addEventListener('click', sendQuery);
+queryInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendQuery(); });
+
+toggles.forEach(t => {
+  t.addEventListener('click', () => { t.classList.toggle('active'); });
+});
+
+newSessionBtn.addEventListener('click', () => {
+  sessionId = crypto.randomUUID().slice(0, 8);
+  chatEl.innerHTML = '';
+  fusionMsgEl = null;
+  ['web','db','kb'].forEach(a => {
+    updateAgentStatus(a, 'pending');
+    updateAgentElapsed(a, '');
+  });
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'new_session', session_id: sessionId }));
+  }
+});
+
+// --- Init ---
+connect();
+queryInput.focus();
+</script>
+</body>
+</html>
